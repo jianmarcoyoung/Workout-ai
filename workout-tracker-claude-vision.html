@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Workout Tracker - Claude Vision</title>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        function WorkoutTracker() {
+            const [currentView, setCurrentView] = useState('home');
+            const [capturedImage, setCapturedImage] = useState(null);
+            const [recognizedExercise, setRecognizedExercise] = useState('');
+            const [aiSuggestions, setAiSuggestions] = useState('');
+            const [isAnalyzing, setIsAnalyzing] = useState(false);
+            const [workouts, setWorkouts] = useState([]);
+            const [bodyWeights, setBodyWeights] = useState([]);
+            
+            const [sets, setSets] = useState('');
+            const [reps, setReps] = useState('');
+            const [weight, setWeight] = useState('');
+            const [bodyWeight, setBodyWeight] = useState('');
+            
+            const videoRef = useRef(null);
+            const canvasRef = useRef(null);
+            const [isCameraActive, setIsCameraActive] = useState(false);
+
+            useEffect(() => {
+                const savedWorkouts = localStorage.getItem('workouts');
+                const savedBodyWeights = localStorage.getItem('bodyWeights');
+                if (savedWorkouts) setWorkouts(JSON.parse(savedWorkouts));
+                if (savedBodyWeights) setBodyWeights(JSON.parse(savedBodyWeights));
+            }, []);
+
+            useEffect(() => {
+                localStorage.setItem('workouts', JSON.stringify(workouts));
+            }, [workouts]);
+
+            useEffect(() => {
+                localStorage.setItem('bodyWeights', JSON.stringify(bodyWeights));
+            }, [bodyWeights]);
+
+            const startCamera = async () => {
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({ 
+                        video: { facingMode: 'environment' } 
+                    });
+                    if (videoRef.current) {
+                        videoRef.current.srcObject = stream;
+                        setIsCameraActive(true);
+                    }
+                } catch (err) {
+                    alert('Could not access camera. Please grant camera permissions.');
+                }
+            };
+
+            const stopCamera = () => {
+                if (videoRef.current && videoRef.current.srcObject) {
+                    const tracks = videoRef.current.srcObject.getTracks();
+                    tracks.forEach(track => track.stop());
+                    videoRef.current.srcObject = null;
+                    setIsCameraActive(false);
+                }
+            };
+
+            const capturePhoto = () => {
+                if (canvasRef.current && videoRef.current) {
+                    const canvas = canvasRef.current;
+                    const video = videoRef.current;
+                    
+                    canvas.width = video.videoWidth;
+                    canvas.height = video.videoHeight;
+                    
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(video, 0, 0);
+                    
+                    const imageData = canvas.toDataURL('image/jpeg');
+                    setCapturedImage(imageData);
+                    stopCamera();
+                    analyzeEquipmentWithClaude(imageData);
+                }
+            };
+
+            const analyzeEquipmentWithClaude = async (imageData) => {
+                setIsAnalyzing(true);
+                setCurrentView('log');
+                
+                try {
+                    // Convert data URL to base64 (remove the prefix)
+                    const base64Data = imageData.split(',')[1];
+                    
+                    const response = await fetch("https://api.anthropic.com/v1/messages", {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json",
+                        },
+                        body: JSON.stringify({
+                            model: "claude-sonnet-4-20250514",
+                            max_tokens: 1000,
+                            messages: [
+                                {
+                                    role: "user",
+                                    content: [
+                                        {
+                                            type: "image",
+                                            source: {
+                                                type: "base64",
+                                                media_type: "image/jpeg",
+                                                data: base64Data
+                                            }
+                                        },
+                                        {
+                                            type: "text",
+                                            text: `You are a fitness expert analyzing gym equipment. Look at this image and:
+
+1. Identify the exercise equipment shown (be specific, e.g., "Barbell Bench Press", "Leg Press Machine", "Cable Crossover")
+2. Suggest typical rep ranges for this exercise
+3. Provide a brief form tip
+
+Respond ONLY with valid JSON in this exact format (no markdown, no backticks):
+{
+  "exercise": "Exercise Name",
+  "suggestedReps": "8-12",
+  "formTip": "Keep your back flat against the bench"
+}`
+                                        }
+                                    ]
+                                }
+                            ],
+                        })
+                    });
+
+                    const data = await response.json();
+                    
+                    if (data.content && data.content[0] && data.content[0].text) {
+                        const responseText = data.content[0].text.trim();
+                        // Remove markdown code blocks if present
+                        const cleanJson = responseText.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
+                        const analysis = JSON.parse(cleanJson);
+                        
+                        setRecognizedExercise(analysis.exercise);
+                        setAiSuggestions(`Suggested reps: ${analysis.suggestedReps}\n\n💡 Form tip: ${analysis.formTip}`);
+                        
+                        // Auto-fill suggested reps
+                        const repRange = analysis.suggestedReps.split('-')[0];
+                        setReps(repRange);
+                    } else {
+                        throw new Error('Unexpected API response format');
+                    }
+                } catch (error) {
+                    console.error('Error analyzing equipment:', error);
+                    setRecognizedExercise('Unknown Exercise');
+                    setAiSuggestions('Could not analyze the equipment. Please enter the exercise name manually.');
+                    alert('Error analyzing image. You can still enter workout details manually.');
+                } finally {
+                    setIsAnalyzing(false);
+                }
+            };
+
+            const logWorkout = () => {
+                if (!recognizedExercise || !sets || !reps || !weight) {
+                    alert('Please fill in all workout details');
+                    return;
+                }
+
+                const workout = {
+                    id: Date.now(),
+                    date: new Date().toISOString(),
+                    exercise: recognizedExercise,
+                    sets: parseInt(sets),
+                    reps: parseInt(reps),
+                    weight: parseFloat(weight),
+                    image: capturedImage
+                };
+
+                setWorkouts([workout, ...workouts]);
+                
+                setSets('');
+                setReps('');
+                setWeight('');
+                setCapturedImage(null);
+                setRecognizedExercise('');
+                setAiSuggestions('');
+                setCurrentView('home');
+                
+                alert('Workout logged successfully! 💪');
+            };
+
+            const logBodyWeight = () => {
+                if (!bodyWeight) {
+                    alert('Please enter your body weight');
+                    return;
+                }
+
+                const weightEntry = {
+                    id: Date.now(),
+                    date: new Date().toISOString(),
+                    weight: parseFloat(bodyWeight)
+                };
+
+                setBodyWeights([weightEntry, ...bodyWeights]);
+                setBodyWeight('');
+                alert('Body weight logged!');
+            };
+
+            const formatDate = (dateString) => {
+                const date = new Date(dateString);
+                return date.toLocaleDateString('en-US', { 
+                    month: 'short', 
+                    day: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit'
+                });
+            };
+
+            const getExerciseProgress = (exerciseName) => {
+                return workouts
+                    .filter(w => w.exercise === exerciseName)
+                    .slice(0, 5)
+                    .reverse();
+            };
+
+            const uniqueExercises = [...new Set(workouts.map(w => w.exercise))];
+
+            // Calculate some stats
+            const totalWorkouts = workouts.length;
+            const thisWeekWorkouts = workouts.filter(w => {
+                const workoutDate = new Date(w.date);
+                const weekAgo = new Date();
+                weekAgo.setDate(weekAgo.getDate() - 7);
+                return workoutDate > weekAgo;
+            }).length;
+
+            return (
+                <div className="min-h-screen bg-gradient-to-br from-gray-50 to-blue-50">
+                    {/* Header */}
+                    <header className="bg-gradient-to-r from-blue-600 via-purple-600 to-pink-600 text-white p-6 shadow-lg">
+                        <h1 className="text-3xl font-bold text-center">💪 AI Workout Tracker</h1>
+                        <p className="text-center text-blue-100 mt-1 text-sm">Powered by Claude Vision</p>
+                    </header>
+
+                    {/* Stats Bar */}
+                    <div className="bg-white shadow-sm border-b border-gray-200">
+                        <div className="max-w-4xl mx-auto px-4 py-3 flex justify-around text-center">
+                            <div>
+                                <p className="text-2xl font-bold text-blue-600">{totalWorkouts}</p>
+                                <p className="text-xs text-gray-600">Total Workouts</p>
+                            </div>
+                            <div>
+                                <p className="text-2xl font-bold text-purple-600">{thisWeekWorkouts}</p>
+                                <p className="text-xs text-gray-600">This Week</p>
+                            </div>
+                            <div>
+                                <p className="text-2xl font-bold text-pink-600">{uniqueExercises.length}</p>
+                                <p className="text-xs text-gray-600">Exercises</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Navigation */}
+                    <nav className="bg-white shadow-sm sticky top-0 z-10">
+                        <div className="flex justify-around p-2 max-w-4xl mx-auto">
+                            <button
+                                onClick={() => setCurrentView('home')}
+                                className={`flex-1 mx-1 px-4 py-3 rounded-lg font-medium transition ${
+                                    currentView === 'home' 
+                                        ? 'bg-blue-600 text-white shadow-md' 
+                                        : 'text-gray-600 hover:bg-gray-100'
+                                }`}
+                            >
+                                🏠 Home
+                            </button>
+                            <button
+                                onClick={() => {
+                                    setCurrentView('camera');
+                                    setTimeout(() => startCamera(), 100);
+                                }}
+                                className={`flex-1 mx-1 px-4 py-3 rounded-lg font-medium transition ${
+                                    currentView === 'camera' 
+                                        ? 'bg-blue-600 text-white shadow-md' 
+                                        : 'text-gray-600 hover:bg-gray-100'
+                                }`}
+                            >
+                                📸 Log
+                            </button>
+                            <button
+                                onClick={() => setCurrentView('history')}
+                                className={`flex-1 mx-1 px-4 py-3 rounded-lg font-medium transition ${
+                                    currentView === 'history' 
+                                        ? 'bg-blue-600 text-white shadow-md' 
+                                        : 'text-gray-600 hover:bg-gray-100'
+                                }`}
+                            >
+                                📊 History
+                            </button>
+                        </div>
+                    </nav>
+
+                    {/* Main Content */}
+                    <main className="p-4 max-w-4xl mx-auto pb-20">
+                        {/* Home View */}
+                        {currentView === 'home' && (
+                            <div className="space-y-4">
+                                {/* Quick Log Body Weight */}
+                                <div className="bg-gradient-to-br from-green-500 to-teal-600 rounded-2xl shadow-lg p-6 text-white">
+                                    <h2 className="text-xl font-bold mb-3 flex items-center">
+                                        <span className="text-2xl mr-2">⚖️</span> Quick Log Body Weight
+                                    </h2>
+                                    <div className="flex gap-2">
+                                        <input
+                                            type="number"
+                                            step="0.1"
+                                            placeholder="Enter weight (lbs)"
+                                            value={bodyWeight}
+                                            onChange={(e) => setBodyWeight(e.target.value)}
+                                            className="flex-1 p-3 rounded-lg text-gray-800 focus:ring-2 focus:ring-white"
+                                        />
+                                        <button
+                                            onClick={logBodyWeight}
+                                            className="px-6 py-3 bg-white text-green-700 rounded-lg font-bold hover:bg-gray-100 transition shadow-md"
+                                        >
+                                            Save
+                                        </button>
+                                    </div>
+                                    {bodyWeights.length > 0 && (
+                                        <div className="mt-3 p-3 bg-white bg-opacity-20 rounded-lg backdrop-blur">
+                                            <p className="text-sm">Latest: <span className="font-bold text-lg">{bodyWeights[0].weight} lbs</span></p>
+                                            <p className="text-xs opacity-80">{formatDate(bodyWeights[0].date)}</p>
+                                        </div>
+                                    )}
+                                </div>
+
+                                {/* Recent Workouts */}
+                                <div className="bg-white rounded-2xl shadow-lg p-6">
+                                    <h2 className="text-2xl font-bold mb-4 text-gray-800">Recent Workouts</h2>
+                                    {workouts.length === 0 ? (
+                                        <div className="text-center py-12">
+                                            <div className="text-6xl mb-4">🏋️</div>
+                                            <p className="text-gray-500 mb-4">No workouts logged yet</p>
+                                            <button
+                                                onClick={() => {
+                                                    setCurrentView('camera');
+                                                    setTimeout(() => startCamera(), 100);
+                                                }}
+                                                className="px-6 py-3 bg-blue-600 text-white rounded-lg font-medium hover:bg-blue-700 transition"
+                                            >
+                                                Start Your First Workout
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <div className="space-y-3">
+                                            {workouts.slice(0, 5).map((workout) => (
+                                                <div key={workout.id} className="border-2 border-gray-100 rounded-xl p-4 hover:shadow-lg hover:border-blue-200 transition">
+                                                    <div className="flex justify-between items-start">
+                                                        <div className="flex-1">
+                                                            <h3 className="font-bold text-lg text-gray-800">{workout.exercise}</h3>
+                                                            <div className="flex gap-3 mt-2 text-sm">
+                                                                <span className="px-3 py-1 bg-blue-100 text-blue-700 rounded-full font-medium">
+                                                                    {workout.sets} sets
+                                                                </span>
+                                                                <span className="px-3 py-1 bg-purple-100 text-purple-700 rounded-full font-medium">
+                                                                    {workout.reps} reps
+                                                                </span>
+                                                                <span className="px-3 py-1 bg-pink-100 text-pink-700 rounded-full font-medium">
+                                                                    {workout.weight} lbs
+                                                                </span>
+                                                            </div>
+                                                            <p className="text-xs text-gray-400 mt-2">{formatDate(workout.date)}</p>
+                                                        </div>
+                                                        {workout.image && (
+                                                            <img src={workout.image} alt="Equipment" className="w-20 h-20 rounded-xl object-cover shadow-md ml-3" />
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Camera View */}
+                        {currentView === 'camera' && (
+                            <div className="bg-white rounded-2xl shadow-lg p-6">
+                                <h2 className="text-2xl font-bold mb-4 text-gray-800">📸 Capture Equipment</h2>
+                                <div className="space-y-4">
+                                    <div className="relative bg-black rounded-xl overflow-hidden shadow-xl" style={{ aspectRatio: '4/3' }}>
+                                        <video
+                                            ref={videoRef}
+                                            autoPlay
+                                            playsInline
+                                            className="w-full h-full object-cover"
+                                        />
+                                        <canvas ref={canvasRef} className="hidden" />
+                                        {isCameraActive && (
+                                            <div className="absolute inset-0 border-4 border-blue-500 border-opacity-50 rounded-xl pointer-events-none">
+                                                <div className="absolute top-4 left-4 bg-blue-600 text-white px-3 py-1 rounded-full text-sm font-medium">
+                                                    🎥 Camera Active
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                    
+                                    <div className="flex gap-3">
+                                        {!isCameraActive ? (
+                                            <button
+                                                onClick={startCamera}
+                                                className="flex-1 px-6 py-4 bg-gradient-to-r from-blue-600 to-purple-600 text-white rounded-xl font-bold hover:from-blue-700 hover:to-purple-700 transition shadow-lg"
+                                            >
+                                                🎥 Start Camera
+                                            </button>
+                                        ) : (
+                                            <>
+                                                <button
+                                                    onClick={capturePhoto}
+                                                    className="flex-1 px-6 py-4 bg-gradient-to-r from-green-600 to-teal-600 text-white rounded-xl font-bold hover:from-green-700 hover:to-teal-700 transition shadow-lg"
+                                                >
+                                                    📷 Capture & Analyze
+                                                </button>
+                                                <button
+                                                    onClick={stopCamera}
+                                                    className="px-6 py-4 bg-red-600 text-white rounded-xl font-bold hover:bg-red-700 transition shadow-lg"
+                                                >
+                                                    ✕
+                                                </button>
+                                            </>
+                                        )}
+                                    </div>
+                                    
+                                    <div className="bg-blue-50 border-l-4 border-blue-600 p-4 rounded-lg">
+                                        <p className="text-sm text-blue-900">
+                                            <strong>💡 Tip:</strong> Point your camera at gym equipment. Claude's AI will identify the exercise and suggest form tips!
+                                        </p>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Log Workout View */}
+                        {currentView === 'log' && (
+                            <div className="bg-white rounded-2xl shadow-lg p-6">
+                                <h2 className="text-2xl font-bold mb-4 text-gray-800">Log Your Workout</h2>
+                                
+                                {isAnalyzing ? (
+                                    <div className="text-center py-16">
+                                        <div className="inline-block animate-spin rounded-full h-16 w-16 border-4 border-blue-600 border-t-transparent mb-4"></div>
+                                        <p className="text-lg text-gray-600 font-medium">🤖 Claude is analyzing your equipment...</p>
+                                        <p className="text-sm text-gray-400 mt-2">This should take just a few seconds</p>
+                                    </div>
+                                ) : (
+                                    <div className="space-y-5">
+                                        {capturedImage && (
+                                            <div className="relative">
+                                                <img src={capturedImage} alt="Captured equipment" className="w-full rounded-xl shadow-lg" />
+                                                <div className="absolute top-3 right-3 bg-green-600 text-white px-4 py-2 rounded-full text-sm font-bold shadow-lg flex items-center gap-2">
+                                                    <span className="w-2 h-2 bg-white rounded-full animate-pulse"></span>
+                                                    AI Analyzed
+                                                </div>
+                                            </div>
+                                        )}
+                                        
+                                        {aiSuggestions && (
+                                            <div className="bg-gradient-to-r from-purple-50 to-blue-50 border-2 border-purple-200 p-4 rounded-xl">
+                                                <p className="text-sm font-medium text-purple-900 whitespace-pre-line">{aiSuggestions}</p>
+                                            </div>
+                                        )}
+                                        
+                                        <div>
+                                            <label className="block text-sm font-bold text-gray-700 mb-2">Exercise Name</label>
+                                            <input
+                                                type="text"
+                                                value={recognizedExercise}
+                                                onChange={(e) => setRecognizedExercise(e.target.value)}
+                                                className="w-full p-4 border-2 border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition"
+                                                placeholder="Exercise name"
+                                            />
+                                        </div>
+                                        
+                                        <div className="grid grid-cols-3 gap-3">
+                                            <div>
+                                                <label className="block text-sm font-bold text-gray-700 mb-2">Sets</label>
+                                                <input
+                                                    type="number"
+                                                    value={sets}
+                                                    onChange={(e) => setSets(e.target.value)}
+                                                    className="w-full p-4 border-2 border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition text-center text-lg font-bold"
+                                                    placeholder="3"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-sm font-bold text-gray-700 mb-2">Reps</label>
+                                                <input
+                                                    type="number"
+                                                    value={reps}
+                                                    onChange={(e) => setReps(e.target.value)}
+                                                    className="w-full p-4 border-2 border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition text-center text-lg font-bold"
+                                                    placeholder="10"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-sm font-bold text-gray-700 mb-2">Weight</label>
+                                                <input
+                                                    type="number"
+                                                    step="2.5"
+                                                    value={weight}
+                                                    onChange={(e) => setWeight(e.target.value)}
+                                                    className="w-full p-4 border-2 border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition text-center text-lg font-bold"
+                                                    placeholder="135"
+                                                />
+                                            </div>
+                                        </div>
+                                        
+                                        <div className="flex gap-3 pt-3">
+                                            <button
+                                                onClick={logWorkout}
+                                                className="flex-1 px-6 py-4 bg-gradient-to-r from-blue-600 to-purple-600 text-white rounded-xl font-bold hover:from-blue-700 hover:to-purple-700 transition shadow-lg"
+                                            >
+                                                💾 Save Workout
+                                            </button>
+                                            <button
+                                                onClick={() => {
+                                                    setCapturedImage(null);
+                                                    setRecognizedExercise('');
+                                                    setAiSuggestions('');
+                                                    setCurrentView('home');
+                                                }}
+                                                className="px-6 py-4 bg-gray-200 text-gray-700 rounded-xl font-bold hover:bg-gray-300 transition"
+                                            >
+                                                Cancel
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {/* History View */}
+                        {currentView === 'history' && (
+                            <div className="space-y-4">
+                                {/* Body Weight History */}
+                                <div className="bg-white rounded-2xl shadow-lg p-6">
+                                    <h2 className="text-2xl font-bold mb-4 text-gray-800 flex items-center">
+                                        <span className="text-3xl mr-2">📈</span> Body Weight Progress
+                                    </h2>
+                                    {bodyWeights.length === 0 ? (
+                                        <p className="text-gray-500 text-center py-8">No body weight data yet</p>
+                                    ) : (
+                                        <div className="space-y-2">
+                                            {bodyWeights.slice(0, 10).map((entry, index) => (
+                                                <div key={entry.id} className="flex justify-between items-center p-4 bg-gradient-to-r from-gray-50 to-blue-50 rounded-xl hover:shadow-md transition">
+                                                    <div className="flex items-center gap-3">
+                                                        <span className="text-2xl font-bold text-blue-600">#{index + 1}</span>
+                                                        <span className="font-bold text-xl text-gray-800">{entry.weight} lbs</span>
+                                                    </div>
+                                                    <span className="text-sm text-gray-600">{formatDate(entry.date)}</span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+
+                                {/* Exercise Progress */}
+                                <div className="bg-white rounded-2xl shadow-lg p-6">
+                                    <h2 className="text-2xl font-bold mb-4 text-gray-800 flex items-center">
+                                        <span className="text-3xl mr-2">💪</span> Exercise Progress
+                                    </h2>
+                                    {uniqueExercises.length === 0 ? (
+                                        <p className="text-gray-500 text-center py-8">No workout history yet</p>
+                                    ) : (
+                                        <div className="space-y-6">
+                                            {uniqueExercises.map((exercise) => {
+                                                const progress = getExerciseProgress(exercise);
+                                                const maxWeight = Math.max(...progress.map(w => w.weight));
+                                                return (
+                                                    <div key={exercise} className="border-2 border-gray-100 rounded-xl p-4 hover:border-blue-200 transition">
+                                                        <h3 className="font-bold text-lg mb-3 text-gray-800">{exercise}</h3>
+                                                        <p className="text-sm text-gray-600 mb-3">Personal Best: <span className="font-bold text-blue-600">{maxWeight} lbs</span></p>
+                                                        <div className="space-y-2">
+                                                            {progress.map((workout, index) => (
+                                                                <div key={workout.id} className="flex justify-between items-center p-3 bg-gray-50 rounded-lg">
+                                                                    <span className="text-xs text-gray-500">{formatDate(workout.date)}</span>
+                                                                    <div className="flex gap-2">
+                                                                        <span className="px-2 py-1 bg-blue-100 text-blue-700 rounded text-xs font-medium">{workout.sets}×{workout.reps}</span>
+                                                                        <span className="px-2 py-1 bg-purple-100 text-purple-700 rounded text-xs font-bold">{workout.weight} lbs</span>
+                                                                    </div>
+                                                                </div>
+                                                            ))}
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+                    </main>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<WorkoutTracker />);
+    </script>
+</body>
+</html>
